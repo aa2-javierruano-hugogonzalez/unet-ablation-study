@@ -1,0 +1,6 @@
+# Force Python language for Jupyter notebooks
+*.ipynb linguist-language=Python
+
+# Mark LaTeX files as vendored content
+# so they don’t affect the main language statistics
+*.tex linguist-vendored
