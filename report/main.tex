@@ -1,0 +1,434 @@
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[top=2.1cm,bottom=2.1cm,left=2.2cm,right=2.2cm]{geometry}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\makeatletter
+\IfFileExists{spanish.ldf}
+  {\usepackage[spanish,es-tabla,es-nodecimaldot,es-noquoting]{babel}}
+  {\usepackage{babel}
+   \babelprovide[import,main]{spanish}
+   \setlocalecaption{spanish}{table}{Tabla}
+   \renewcommand\@seccntformat[1]{\csname the##1\endcsname.\quad}
+   \frenchspacing}
+\makeatother
+\usepackage{lmodern}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{colortbl}
+\usepackage[table]{xcolor}
+\usepackage{multirow}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage{microtype}
+\usepackage{placeins}
+\usepackage{hyperref}
+\urlstyle{tt}
+\makeatletter\g@addto@macro\UrlBreaks{\do\_}\makeatother
+
+\hypersetup{colorlinks=true, linkcolor=black, citecolor=black, urlcolor=magenta,
+            pdftitle={Simplificación y ablación de conexiones skip en una U-Net},
+            pdfauthor={Javier Ruano Hernández, Hugo González Fernández}}
+
+\renewcommand{\thesection}{\Roman{section}}
+\renewcommand{\thesubsection}{\thesection-\Alph{subsection}}
+
+\makeatletter
+\renewcommand\section{\@startsection{section}{1}{\z@}{-2.2ex \@plus -0.6ex \@minus -.2ex}{1.1ex \@plus .2ex}{\normalfont\Large\bfseries}}
+\renewcommand\subsection{\@startsection{subsection}{2}{\z@}{-1.7ex \@plus -0.4ex \@minus -.2ex}{0.7ex \@plus .2ex}{\normalfont\large\bfseries}}
+\renewcommand\subsubsection{\@startsection{subsubsection}{3}{\z@}{-1.2ex \@plus -0.3ex \@minus -.2ex}{0.4ex}{\normalfont\normalsize\bfseries}}
+\makeatother
+
+\captionsetup{labelfont=bf, labelsep=colon, font=small, skip=4pt}
+\captionsetup[table]{position=top}
+\renewcommand{\topfraction}{0.88}
+\renewcommand{\bottomfraction}{0.85}
+\renewcommand{\textfraction}{0.10}
+\renewcommand{\floatpagefraction}{0.75}
+\setcounter{topnumber}{3}
+\setcounter{bottomnumber}{2}
+\setcounter{totalnumber}{4}
+\setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
+\setlength{\floatsep}{8pt plus 2pt minus 2pt}
+\setlength{\intextsep}{9pt plus 2pt minus 2pt}
+\setlength{\parskip}{3pt plus 1pt}
+\setlength{\parindent}{0pt}
+
+\newcommand{\hdr}{\rowcolor[HTML]{F2F2F2}}
+\newcommand{\pmsd}{\,{\pm}\,}
+\newcommand{\BIoU}{\text{BIoU}}
+
+\title{\fontsize{15.5}{19}\selectfont\bfseries Simplificación de canales y ablación de conexiones \textit{skip}\\ en una U-Net para la segmentación semántica de monedas}
+\author{Javier Ruano Hernández - Hugo González Fernández\\[4pt]
+\normalsize Universidad de Las Palmas de Gran Canaria (ULPGC)\\
+\normalsize Aprendizaje Automático II, curso 2026-2027\\
+\normalsize\textbf{\href{https://github.com/aa2-javierruano-hugogonzalez/unet-ablation-study}{Repositorio en GitHub}}}
+\date{6 de diciembre de 2026}
+
+\begin{document}
+\maketitle
+\vspace{-1.5em}
+
+\begin{abstract}
+\noindent En este trabajo estudiamos la segmentación semántica de monedas con una U-Net entrenada desde cero en PyTorch sobre un conjunto muy reducido (cuatro imágenes de entrenamiento y cuatro de prueba de $512\times512$ píxeles). La arquitectura de referencia, con 31\,043\,521 parámetros, alcanza en prueba un Dice de $0{,}9901\pmsd0{,}0018$ sobre tres semillas. Al reducir progresivamente los canales, el modelo con $c=8$ conserva un Dice de $0{,}9714\pmsd0{,}0118$ con 487\,289 parámetros ($1{,}57$\% del original) y se entrena $6{,}8$ veces más rápido; por debajo de ese tamaño el entrenamiento se vuelve inestable. Después eliminamos estructuralmente las cuatro conexiones \textit{skip} ($S_1$–$S_4$) en 10 configuraciones con $c=64$ y en el factorial completo de 16 con $c=8$ (78 entrenamientos), y medimos además la calidad del contorno con Boundary IoU y HD95. Suprimir todas las conexiones reduce el Dice solo en $0{,}039$ ($c=64$) y $0{,}016$ ($c=8$), pero hunde el Boundary IoU en $0{,}369$ y $0{,}244$, una caída entre 9 y 15 veces mayor. En cambio, eliminar una única conexión no produce una degradación consistente con $c=64$, y con $c=8$ la conexión más superficial, $S_1$, no aporta nada al contorno, mientras que $S_2$–$S_4$ aportan entre $0{,}050$ y $0{,}075$ cada una. Una U-Net de $c=8$ con todas sus conexiones supera, con 57 veces menos parámetros, a la de $c=64$ sin ellas.
+
+\vspace{0.5em}
+\noindent\textbf{Palabras clave:} \textit{segmentación semántica, U-Net, conexiones de salto, estudio de ablación, poda de canales, Boundary IoU.}
+\end{abstract}
+
+\FloatBarrier
+\section{Introducción}
+
+A diferencia de la clasificación, que asigna una etiqueta a toda la imagen, la segmentación semántica asigna una clase a cada píxel. Esto obliga a resolver dos necesidades contrapuestas: reconocer \emph{qué} hay en la imagen, para lo que hace falta un campo receptivo amplio y representaciones abstractas, y localizar \emph{dónde} está con precisión de píxel, sobre todo en los bordes. Las redes totalmente convolucionales [1] resuelven la primera necesidad con una etapa de contracción que reduce progresivamente la resolución, pero al recuperarla solo a partir del mapa más profundo pierden el detalle espacial que el \textit{pooling} ha descartado.
+
+La U-Net [2] aborda este compromiso con una arquitectura simétrica de codificador (\textit{encoder}) y decodificador (\textit{decoder}) unidos por conexiones de salto (\textit{skip connections}): en cada nivel, los mapas del codificador se concatenan con los del decodificador de la misma resolución, de modo que la información de alta frecuencia llega directamente a la etapa de expansión. Su eficacia con pocos datos la ha convertido en la arquitectura de referencia en segmentación, pero su tamaño ---31 millones de parámetros en la versión con 64 canales iniciales--- y la contribución real de cada conexión rara vez se cuestionan.
+
+En esta práctica lo hacemos sobre un problema sencillo pero exigente en los contornos: segmentar monedas sobre fondos texturizados. Organizamos el trabajo en tres fases, cada una en un cuaderno del repositorio: (1) entrenamos y analizamos la U-Net de referencia (\path{unet_baseline.ipynb}); (2) la simplificamos reduciendo el número de canales hasta encontrar el modelo más pequeño que conserva el rendimiento (\path{unet_channel_reduction.ipynb}); y (3) realizamos un estudio sistemático de ablación de las cuatro conexiones \textit{skip} sobre el modelo grande y el pequeño (\path{unet_skip_ablation.ipynb}), evaluando no solo métricas de región, sino también de contorno.
+
+\FloatBarrier
+\section{Conjunto de datos y métricas de evaluación}
+
+\subsection{Descripción y partición del conjunto de datos}
+
+El conjunto contiene ocho escenas de monedas de euro fotografiadas sobre mesas de madera, en varias de ellas junto a manteles de cuadros rojos o azules y un billete que tapa parcialmente alguna moneda. Las monedas aparecen aisladas, tocándose entre sí o cortadas por el borde de la imagen. Cada imagen es un PNG RGBA de $512\times512$ píxeles y tiene asociada una máscara binaria (moneda frente a fondo) de la misma resolución. Usamos una partición fija: \path{money_001}–\texttt{004} para entrenamiento y \path{money_005}–\texttt{008} para prueba. Con solo cuatro imágenes de entrenamiento no es posible apartar un conjunto de validación, por lo que todas las métricas se calculan sobre las cuatro imágenes de prueba (Sección VI-C).
+
+El preprocesado descarta el canal alfa, redimensiona a $512\times512$ (las imágenes ya tienen ese tamaño), escala la imagen a $[0,1]$ y binariza la máscara redondeando tras dividir entre 255. No aplicamos aumento de datos. Como el tamaño de lote es 4, cada época es un único paso de descenso por gradiente sobre todo el conjunto de entrenamiento: 200 épocas equivalen a 200 actualizaciones de los pesos.
+
+\subsection{Métricas de región, métricas de contorno y análisis emparejado}
+
+Sean $P$ y $G$ los conjuntos de píxeles predichos como moneda (salida de la red mayor que $0{,}5$) y etiquetados como moneda. Medimos la calidad global de la región con el coeficiente de Dice y el índice de Jaccard (IoU), calculados por imagen con $\varepsilon=10^{-6}$ y promediados sobre las cuatro imágenes de prueba:
+\begin{equation}
+\text{Dice}=\frac{2\,|P\cap G|+\varepsilon}{|P|+|G|+\varepsilon},\qquad
+\text{IoU}=\frac{|P\cap G|+\varepsilon}{|P\cup G|+\varepsilon}.
+\end{equation}
+Ambas métricas están dominadas por el interior de los objetos: en una moneda de 100 píxeles de diámetro, desplazar el contorno 2 píxeles apenas cambia el Dice en unas centésimas. Por eso el Dice se satura por encima de $0{,}97$ en casi todas nuestras configuraciones y apenas detecta la degradación de los bordes, que medimos con dos métricas de contorno. La \textbf{Boundary IoU} [3] calcula el IoU solo sobre la franja de anchura $d$ pegada al contorno, por dentro de cada máscara:
+\begin{equation}
+G_d = G\setminus(G\ominus B_d),\qquad P_d = P\setminus(P\ominus B_d),\qquad
+\BIoU=\frac{|G_d\cap P_d|+\varepsilon}{|G_d\cup P_d|+\varepsilon},
+\end{equation}
+donde $\ominus$ es la erosión morfológica. Usamos $d=3$ píxeles con un elemento estructurante cuadrado $B_d$ de $7\times7$, implementado con \textit{max-pooling} en PyTorch, y tratamos el borde de la imagen como contorno, como en la implementación original. La \textbf{HD95} es el percentil 95 de las distancias, en píxeles, entre los puntos de cada contorno y el contorno opuesto más cercano; es una versión robusta de la distancia de Hausdorff [4], pero penaliza con fuerza los componentes espurios alejados de las monedas.
+
+Como la varianza entre semillas es grande, comparamos cada configuración $k$ con la red completa (\texttt{1111}, Sección III-C) \emph{de la misma escala y la misma semilla} $s$, sobre las mismas imágenes de prueba: $\Delta m(k,s)=m(k,s)-m(\texttt{1111},s)$. Informamos de la media y la desviación típica poblacional de estas diferencias emparejadas sobre las tres semillas, e indicamos cuántas semillas tienen el mismo signo cuando es relevante. En Dice, IoU y Boundary IoU, un $\Delta$ negativo indica que la configuración empeora.
+
+\FloatBarrier
+\section{Metodología}
+
+\subsection{Arquitectura U-Net de referencia y correspondencia espacial}
+
+Seguimos la U-Net de [2] con convoluciones con relleno, de modo que la salida tiene la misma resolución que la entrada. Cada bloque convolucional aplica dos veces una convolución de $3\times3$, normalización por lotes y ReLU. El codificador tiene cuatro bloques (\texttt{e1}–\texttt{e4}) con $c$, $2c$, $4c$ y $8c$ filtros, cada uno seguido de \textit{max-pooling} de $2\times2$, y el cuello de botella (\texttt{b}) trabaja a $32\times32$ con $16c$ canales. Cada bloque del decodificador (\texttt{d1}–\texttt{d4}) duplica la resolución con una convolución traspuesta de $2\times2$, concatena la conexión \textit{skip} correspondiente y aplica un bloque convolucional. Una convolución final de $1\times1$ produce un único canal sin función de activación, que se compara directamente con la máscara. La Tabla~\ref{tab:skips} recoge la correspondencia entre las cuatro conexiones, que numeramos de mayor a menor resolución; conviene notar que \texttt{d1} es el bloque más profundo y recibe $S_4$.
+
+\begin{table}[htb]
+\centering
+\caption{Conexiones \textit{skip} de la U-Net, ordenadas de mayor a menor resolución espacial, y canales que aporta cada una al decodificador.}
+\label{tab:skips}
+\small
+\begin{tabular}{l c c c c r r}
+\toprule
+\hdr \textbf{Conexión} & \textbf{Origen} & \textbf{Destino} & \textbf{Resolución} & \textbf{Canales} & $\boldsymbol{c=64}$ & $\boldsymbol{c=8}$ \\
+\midrule
+$S_1$ & \texttt{e1} & \texttt{d4} & $512\times512$ & $c$  & 64  & 8 \\
+$S_2$ & \texttt{e2} & \texttt{d3} & $256\times256$ & $2c$ & 128 & 16 \\
+$S_3$ & \texttt{e3} & \texttt{d2} & $128\times128$ & $4c$ & 256 & 32 \\
+$S_4$ & \texttt{e4} & \texttt{d1} & $64\times64$   & $8c$ & 512 & 64 \\
+\midrule
+Cuello de botella & \texttt{b} & --- & $32\times32$ & $16c$ & 1024 & 128 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Simplificación progresiva mediante reducción de canales}
+
+El número de canales iniciales $c$ controla la anchura de toda la red, porque el resto de niveles usa múltiplos fijos de $c$. Evaluamos $c\in\{64,32,16,8,4,2,1\}$, dividiendo por dos en cada paso. Como casi todos los parámetros están en convoluciones cuyo número de pesos es proporcional al producto de canales de entrada y de salida, cada división reduce los parámetros aproximadamente a la cuarta parte (Tabla~\ref{tab:arch}): con $c=8$ queda el $1{,}57$\% del modelo original y con $c=1$, apenas 7\,894 parámetros.
+
+\begin{table}[htb]
+\centering
+\caption{Arquitecturas evaluadas en la simplificación: canales por nivel (\texttt{e1}, \texttt{e2}, \texttt{e3}, \texttt{e4} y cuello de botella), parámetros totales y porcentaje respecto al modelo base.}
+\label{tab:arch}
+\small
+\begin{tabular}{c l r r}
+\toprule
+\hdr \textbf{Canales base $c$} & \textbf{Canales por nivel} & \textbf{Parámetros} & \textbf{\shortstack{\% respecto al\\ modelo base}} \\
+\midrule
+64 & 64--128--256--512--1024 & 31\,043\,521 & 100,00 \\
+32 & 32--64--128--256--512   & 7\,765\,985  & 25,02 \\
+16 & 16--32--64--128--256    & 1\,944\,049  & 6,26 \\
+8  & 8--16--32--64--128      & 487\,289     & 1,57 \\
+4  & 4--8--16--32--64        & 122\,461     & 0,39 \\
+2  & 2--4--8--16--32         & 30\,935      & 0,10 \\
+1  & 1--2--4--8--16          & 7\,894       & 0,03 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Diseño sistemático del estudio de ablación}
+
+Hay dos formas de desactivar una conexión. La primera (\textbf{opción A}, eliminación estructural) omite la concatenación, de modo que el bloque del decodificador recibe solo los $c_\text{out}$ canales de la convolución traspuesta en lugar de $2c_\text{out}$. La segunda (\textbf{opción B}, \textit{zero-skip}) sustituye el tensor de la conexión por ceros y mantiene la capa intacta. Elegimos la opción A porque, con la opción B, los pesos conectados a los canales nulos nunca reciben gradiente: la red representa las mismas funciones, pero con parámetros muertos que inflan el recuento, un tiempo de inferencia igual al de la red completa y una inicialización de PyTorch escalada con el doble de entradas. Lo implementamos con un argumento \path{use_skip} en \path{decoder_block}, que ajusta \path{in_channels}, y con \path{build_unet(base_channels, skips)}, que recibe las conexiones en el orden $(S_1,S_2,S_3,S_4)$. Los módulos se crean en el mismo orden que en los cuadernos anteriores, y comprobamos con un \texttt{assert} que \texttt{skips=(True, True, True, True)} reproduce exactamente los 31\,043\,521 parámetros con $c=64$. Eliminar una conexión solo suprime la mitad de los pesos de la primera convolución del bloque afectado: un $0{,}12$\% de los parámetros para $S_1$, un $7{,}60$\% para $S_4$ y un $10{,}09$\% al eliminar las cuatro.
+
+Identificamos cada configuración con una máscara de 4 bits en el orden $S_1S_2S_3S_4$, donde \texttt{1} es una conexión activa y \texttt{0} una eliminada; por ejemplo, \texttt{0111} es la red sin $S_1$. Combinamos tres protocolos: \textit{leave-one-out}, que elimina una sola conexión (\texttt{0111}, \texttt{1011}, \texttt{1101}, \texttt{1110}); \textit{top-down}, que elimina acumulativamente desde el detalle fino ($S_1\rightarrow S_4$: \texttt{0111}, \texttt{0011}, \texttt{0001}, \texttt{0000}); y \textit{bottom-up}, que lo hace desde el contexto profundo ($S_4\rightarrow S_1$: \texttt{1110}, \texttt{1100}, \texttt{1000}, \texttt{0000}). Junto con la referencia \texttt{1111} suman 13 casos, pero hay tres coincidencias: el primer paso \textit{top-down} es el \textit{leave-one-out} de $S_1$, el primer paso \textit{bottom-up} es el de $S_4$, y ambos protocolos terminan en \texttt{0000}. Quedan así \textbf{10 configuraciones únicas}, que evaluamos con $c=64$. Con $c=8$, cuyo entrenamiento es mucho más barato, evaluamos las \textbf{16 combinaciones} del diseño factorial $2^4$. Esto permite estimar el \textbf{efecto principal} de cada conexión ---la diferencia media entre las 8 configuraciones que la tienen y las 8 que no--- y las \textbf{interacciones} entre pares, que comparan las configuraciones en las que ambas conexiones están en el mismo estado con aquellas en las que difieren. Una interacción negativa en Boundary IoU indica que eliminar las dos a la vez empeora más que la suma de eliminarlas por separado, es decir, que se compensan entre sí.
+
+\FloatBarrier
+\section{Configuración experimental y simplificación de canales}
+
+\subsection{Protocolo de entrenamiento y modelo base}
+
+Todos los modelos se entrenan con el mismo protocolo: error cuadrático medio (MSE) entre la salida y la máscara, Adam [5] con tasa de aprendizaje $10^{-3}$ y \textit{weight decay} de $10^{-5}$, tamaño de lote 4 y 200 épocas, sin parada temprana. Cada configuración se entrena con las semillas 0, 1 y 2, fijando las de \texttt{random}, NumPy y PyTorch, y con \path{cudnn.deterministic} activado y \path{cudnn.benchmark} desactivado. Las dos primeras fases se ejecutaron en local con PyTorch [6], y el estudio de ablación, en Google Colab sobre una GPU Tesla T4: 78 entrenamientos que suman 2,09 horas de cómputo (1,82 con $c=64$ y 0,27 con $c=8$). Cada ejecución se guarda fila a fila en \path{results.csv} con su historial de pérdida, la GPU utilizada y, para la semilla 0, los pesos; junto con \path{run_config.json}, que registra los hiperparámetros, esto permite reanudar el estudio tras una desconexión sin mezclar configuraciones.
+
+La U-Net de referencia alcanza en prueba un Dice de $0{,}9907\pmsd0{,}0023$ y un IoU de $0{,}9816\pmsd0{,}0045$ (semillas: $0{,}9875$, $0{,}9920$ y $0{,}9926$). Su pérdida (Fig.~\ref{fig:loss}) cae casi dos órdenes de magnitud en las primeras 15 épocas y desciende después de forma lenta y estable hasta situarse por debajo de $10^{-3}$, con picos transitorios aislados (en torno a la época 117 en la semilla 2 y a la 178 en las semillas 0 y 1) de los que la red se recupera en pocas épocas.
+
+\begin{figure}[htb]
+\centering
+\includegraphics[width=0.66\textwidth]{figures/loss_baseline.pdf}
+\captionsetup{width=0.80\textwidth}
+\caption{Pérdida MSE de entrenamiento de la U-Net de referencia ($c=64$) para las tres semillas, en escala logarítmica. Las tres trayectorias son casi idénticas y convergen por debajo de $10^{-3}$.}
+\label{fig:loss}
+\end{figure}
+
+\subsection{Resultados de la reducción progresiva de canales}
+
+La Tabla~\ref{tab:reduction} y la Fig.~\ref{fig:dicevsparams} muestran que la red de referencia está muy sobredimensionada para este problema. Con $c=32$ (25\% de los parámetros) el Dice baja solo $0{,}0031$, y con $c=16$ y $c=8$ se mantiene por encima de $0{,}96$. El orden entre estas dos últimas se invierte ($c=16$ obtiene $0{,}9676\pmsd0{,}0189$ frente a $0{,}9714\pmsd0{,}0118$) porque una semilla de $c=16$ se queda en $0{,}9422$: a estos tamaños, la varianza entre semillas, de unas dos centésimas, es mayor que la diferencia entre anchuras. Por debajo de $c=8$ el entrenamiento deja de ser fiable: con $c=4$ dos semillas superan $0{,}97$, pero la tercera cae a $0{,}7424$ ($0{,}9010\pmsd0{,}1124$); con $c=2$ el Dice medio es $0{,}7211\pmsd0{,}2362$, y con $c=1$ la red predice la máscara vacía y su pérdida final se estanca en $0{,}283$.
+
+\begin{table}[htb]
+\centering
+\caption{Resultados de la reducción progresiva de canales (\texttt{unet\_channel\_reduction.ipynb}): media $\pm$ desviación típica sobre tres semillas. $\Delta$Dice se mide respecto a $c=64$.}
+\label{tab:reduction}
+\small
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{c r r c r c c r r}
+\toprule
+\hdr $\boldsymbol{c}$ & \textbf{Parámetros} & \textbf{\%} & \textbf{Dice} & \textbf{$\Delta$Dice} & \textbf{IoU} & \textbf{\shortstack{Pérdida\\ final}} & \textbf{\shortstack{Entren.\\ (s)}} & \textbf{\shortstack{Inferencia\\ (ms/img)}} \\
+\midrule
+64 & 31\,043\,521 & 100,00 & $0{,}9901\pmsd0{,}0018$ & $0{,}0000$  & $0{,}9805\pmsd0{,}0035$ & 0,00079 & 235,0 & 114,00 \\
+32 & 7\,765\,985  & 25,02  & $0{,}9870\pmsd0{,}0030$ & $-0{,}0031$ & $0{,}9744\pmsd0{,}0058$ & 0,00071 & 92,0  & 36,29 \\
+16 & 1\,944\,049  & 6,26   & $0{,}9676\pmsd0{,}0189$ & $-0{,}0225$ & $0{,}9379\pmsd0{,}0351$ & 0,00105 & 49,2  & 13,56 \\
+8  & 487\,289     & 1,57   & $0{,}9714\pmsd0{,}0118$ & $-0{,}0187$ & $0{,}9448\pmsd0{,}0221$ & 0,00129 & 34,7  & 7,03 \\
+4  & 122\,461     & 0,39   & $0{,}9010\pmsd0{,}1124$ & $-0{,}0891$ & $0{,}8469\pmsd0{,}1629$ & 0,00200 & 29,0  & 4,14 \\
+2  & 30\,935      & 0,10   & $0{,}7211\pmsd0{,}2362$ & $-0{,}2690$ & $0{,}6206\pmsd0{,}2610$ & 0,02046 & 25,0  & 1,29 \\
+1  & 7\,894       & 0,03   & $0{,}0058\pmsd0{,}0083$ & $-0{,}9843$ & $0{,}0030\pmsd0{,}0042$ & 0,28275 & 24,9  & 0,90 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htb]
+\centering
+\includegraphics[width=0.66\textwidth]{figures/dice_vs_params.pdf}
+\captionsetup{width=0.80\textwidth}
+\caption{Dice en prueba (media $\pm$ desviación típica) frente al número de parámetros. El rendimiento se mantiene casi plano hasta $c=8$; con $c=4$ y $c=2$ la varianza entre semillas se dispara y con $c=1$ la red colapsa.}
+\label{fig:dicevsparams}
+\end{figure}
+
+La Fig.~\ref{fig:predictions} confirma visualmente esta transición. El criterio fijado de antemano en el cuaderno ---la configuración más pequeña cuyo Dice no baje más de $0{,}01$ respecto a $c=64$, exigiendo lo mismo a todas las mayores--- recomienda $c=32$. Para el estudio de ablación elegimos, sin embargo, $c=8$ como \textbf{modelo mínimo viable}: es la configuración más pequeña en la que las tres semillas superan $0{,}95$ de Dice ($0{,}9549$, $0{,}9817$ y $0{,}9775$) y la última antes del colapso de estabilidad de $c=4$. Con 487\,289 parámetros ($1{,}57$\% del modelo base), se entrena $6{,}8$ veces más rápido (34,7 frente a 235,0 s) e infiere $16{,}2$ veces más rápido (7,03 frente a 114,00 ms por imagen). Además, al ser una red estrecha, sirve para comprobar si la importancia de las conexiones depende de la capacidad disponible.
+
+\begin{figure}[htb]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/predictions.pdf}
+\caption{Predicciones binarizadas en las cuatro imágenes de prueba (semilla 0) para cada anchura. Hasta $c=8$ las máscaras reproducen las monedas, con pequeños falsos positivos en el borde superior para $c=16$ y $c=8$; con $c=4$ se erosionan los contornos entre monedas que se tocan, con $c=2$ aparecen fragmentos sobre el mantel y con $c=1$ la predicción es vacía.}
+\label{fig:predictions}
+\end{figure}
+
+\FloatBarrier
+\section{Resultados del estudio de ablación de conexiones \textit{skip}}
+
+\subsection{Visión global y comparación entre escalas}
+
+La Tabla~\ref{tab:ablation} y la Fig.~\ref{fig:overview} resumen las configuraciones canónicas en ambas escalas. Antes de interpretarlas hay que señalar un hecho que condiciona todo el análisis con $c=64$: en Colab, la red completa obtuvo un Dice de $0{,}9772\pmsd0{,}0167$, frente a $0{,}9901\pmsd0{,}0018$ con el mismo código en local. La diferencia procede de la semilla 1, que en la T4 convergió a una solución peor (Dice $0{,}9537$, Boundary IoU $0{,}389$ y HD95 de $127{,}0$ píxeles, frente a $0{,}9867$ y $0{,}9911$ de Dice en las semillas 0 y 2). Con solo cuatro imágenes y 200 pasos de gradiente, pequeñas diferencias numéricas entre plataformas bastan para cambiar la trayectoria. Con $c=8$, en cambio, la referencia se reproduce ($0{,}9715\pmsd0{,}0099$ frente a $0{,}9714\pmsd0{,}0118$ en local). Como las diferencias son emparejadas, la semilla 1 eleva artificialmente los $\Delta$ de todas las configuraciones de $c=64$ y explica sus grandes desviaciones típicas.
+
+\begin{table}[htb]
+\centering
+\caption{Ablación de conexiones \textit{skip} en las dos escalas (media $\pm$ desviación típica de tres semillas; $\Delta$: diferencia emparejada respecto a \texttt{1111} de la misma escala y semilla). Tiempos de entrenamiento e inferencia medidos en la Tesla T4.}
+\label{tab:ablation}
+\scriptsize
+\setlength{\tabcolsep}{3.4pt}
+\renewcommand{\arraystretch}{1.0}
+\begin{tabular}{l r c c c c r r r}
+\toprule
+\hdr \textbf{Configuración} & \textbf{Parámetros} & \textbf{Dice} & \textbf{$\Delta$Dice} & \textbf{\shortstack{Boundary\\ IoU}} & \textbf{\shortstack{$\Delta$Boundary\\ IoU}} & \textbf{\shortstack{HD95\\ (px)}} & \textbf{\shortstack{Entren.\\ (s)}} & \textbf{\shortstack{Infer.\\ (ms)}} \\
+\midrule
+\multicolumn{9}{l}{\textit{$c=64$}} \\
+\texttt{1111} (completa)      & 31\,043\,521 & $0{,}9772\pmsd0{,}0167$ & ---                     & $0{,}598\pmsd0{,}151$ & ---                   & $44{,}1\pmsd58{,}6$  & 233,2 & 120,2 \\
+\texttt{0111} ($-S_1$)        & 31\,006\,657 & $0{,}9883\pmsd0{,}0031$ & $+0{,}0111\pmsd0{,}0147$ & $0{,}699\pmsd0{,}047$ & $+0{,}101\pmsd0{,}151$ & $3{,}0\pmsd1{,}1$    & 223,4 & 116,2 \\
+\texttt{1011} ($-S_2$)        & 30\,896\,065 & $0{,}9883\pmsd0{,}0036$ & $+0{,}0111\pmsd0{,}0131$ & $0{,}740\pmsd0{,}039$ & $+0{,}142\pmsd0{,}112$ & $3{,}6\pmsd1{,}3$    & 225,9 & 116,4 \\
+\texttt{1101} ($-S_3$)        & 30\,453\,697 & $0{,}9766\pmsd0{,}0108$ & $-0{,}0006\pmsd0{,}0137$ & $0{,}581\pmsd0{,}137$ & $-0{,}017\pmsd0{,}206$ & $14{,}1\pmsd10{,}2$  & 226,3 & 116,4 \\
+\texttt{1110} ($-S_4$)        & 28\,684\,225 & $0{,}9770\pmsd0{,}0173$ & $-0{,}0002\pmsd0{,}0020$ & $0{,}634\pmsd0{,}133$ & $+0{,}036\pmsd0{,}050$ & $17{,}5\pmsd15{,}0$  & 225,5 & 116,8 \\
+\texttt{0011} ($-S_1S_2$)     & 30\,859\,201 & $0{,}9844\pmsd0{,}0031$ & $+0{,}0072\pmsd0{,}0187$ & $0{,}616\pmsd0{,}032$ & $+0{,}019\pmsd0{,}178$ & $6{,}1\pmsd4{,}5$    & 214,8 & 111,7 \\
+\texttt{0001} (solo $S_4$)    & 30\,269\,377 & $0{,}9645\pmsd0{,}0069$ & $-0{,}0127\pmsd0{,}0125$ & $0{,}414\pmsd0{,}062$ & $-0{,}183\pmsd0{,}107$ & $44{,}4\pmsd49{,}0$  & 207,1 & 108,6 \\
+\texttt{1100} ($-S_3S_4$)     & 28\,094\,401 & $0{,}9891\pmsd0{,}0016$ & $+0{,}0120\pmsd0{,}0178$ & $0{,}711\pmsd0{,}040$ & $+0{,}113\pmsd0{,}187$ & $8{,}4\pmsd7{,}8$    & 217,5 & 112,7 \\
+\texttt{1000} (solo $S_1$)    & 27\,946\,945 & $0{,}9869\pmsd0{,}0035$ & $+0{,}0097\pmsd0{,}0132$ & $0{,}752\pmsd0{,}022$ & $+0{,}154\pmsd0{,}129$ & $129{,}4\pmsd10{,}8$ & 209,1 & 109,2 \\
+\texttt{0000} (ninguna) & 27\,910\,081 & $0{,}9380\pmsd0{,}0126$ & $-0{,}0391\pmsd0{,}0108$ & $0{,}229\pmsd0{,}102$ & $-0{,}369\pmsd0{,}071$ & $75{,}6\pmsd49{,}0$ & 199,3 & 105,8 \\
+\midrule
+\multicolumn{9}{l}{\textit{$c=8$}} \\
+\texttt{1111} (completa)      & 487\,289 & $0{,}9715\pmsd0{,}0099$ & ---                      & $0{,}558\pmsd0{,}031$ & ---                    & $48{,}6\pmsd51{,}0$ & 21,5 & 6,9 \\
+\texttt{0111} ($-S_1$)        & 486\,713 & $0{,}9767\pmsd0{,}0048$ & $+0{,}0052\pmsd0{,}0055$ & $0{,}555\pmsd0{,}059$ & $-0{,}003\pmsd0{,}029$ & $43{,}7\pmsd53{,}5$ & 20,3 & 6,7 \\
+\texttt{1011} ($-S_2$)        & 484\,985 & $0{,}9675\pmsd0{,}0174$ & $-0{,}0040\pmsd0{,}0230$ & $0{,}561\pmsd0{,}056$ & $+0{,}003\pmsd0{,}086$ & $63{,}3\pmsd42{,}3$ & 21,0 & 7,0 \\
+\texttt{1101} ($-S_3$)        & 478\,073 & $0{,}9831\pmsd0{,}0027$ & $+0{,}0116\pmsd0{,}0093$ & $0{,}627\pmsd0{,}049$ & $+0{,}069\pmsd0{,}028$ & $5{,}2\pmsd0{,}8$   & 20,9 & 6,9 \\
+\texttt{1110} ($-S_4$)        & 450\,425 & $0{,}9636\pmsd0{,}0096$ & $-0{,}0079\pmsd0{,}0134$ & $0{,}484\pmsd0{,}053$ & $-0{,}074\pmsd0{,}066$ & $44{,}7\pmsd33{,}1$ & 20,7 & 6,9 \\
+\texttt{0011} ($-S_1S_2$)     & 484\,409 & $0{,}9694\pmsd0{,}0042$ & $-0{,}0021\pmsd0{,}0058$ & $0{,}481\pmsd0{,}045$ & $-0{,}077\pmsd0{,}054$ & $13{,}6\pmsd8{,}4$  & 20,2 & 6,6 \\
+\texttt{0001} (solo $S_4$)    & 475\,193 & $0{,}9624\pmsd0{,}0095$ & $-0{,}0090\pmsd0{,}0122$ & $0{,}415\pmsd0{,}039$ & $-0{,}143\pmsd0{,}053$ & $24{,}8\pmsd18{,}6$ & 19,9 & 6,5 \\
+\texttt{1100} ($-S_3S_4$)     & 441\,209 & $0{,}9433\pmsd0{,}0089$ & $-0{,}0281\pmsd0{,}0161$ & $0{,}406\pmsd0{,}064$ & $-0{,}152\pmsd0{,}066$ & $87{,}5\pmsd47{,}2$ & 20,8 & 6,9 \\
+\texttt{1000} (solo $S_1$)    & 438\,905 & $0{,}9692\pmsd0{,}0018$ & $-0{,}0022\pmsd0{,}0116$ & $0{,}436\pmsd0{,}035$ & $-0{,}122\pmsd0{,}059$ & $9{,}4\pmsd1{,}6$   & 20,6 & 6,8 \\
+\texttt{0000} (ninguna) & 438\,329 & $0{,}9553\pmsd0{,}0032$ & $-0{,}0161\pmsd0{,}0129$ & $0{,}314\pmsd0{,}022$ & $-0{,}244\pmsd0{,}052$ & $36{,}8\pmsd35{,}4$ & 19,7 & 6,4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+La única intervención que degrada el modelo de forma inequívoca es eliminar todas las conexiones: \texttt{0000} empeora en las tres semillas de ambas escalas. Con $c=64$ el Dice baja $0{,}0391\pmsd0{,}0108$ y el Boundary IoU $0{,}369\pmsd0{,}071$, un $61{,}6$\% relativo; con $c=8$ las caídas son de $0{,}0161\pmsd0{,}0129$ y $0{,}244\pmsd0{,}052$ ($43{,}8$\%). En contra de lo que esperábamos, \textbf{la red estrecha no sufre más que la ancha al perder las conexiones}: la red de $c=64$ sin \textit{skips} pierde más en términos absolutos y relativos, y su Boundary IoU ($0{,}229$) queda incluso por debajo del de $c=8$ sin \textit{skips} ($0{,}314$). Sin conexiones, la pérdida de entrenamiento final también sube ---de $0{,}00100$ a $0{,}00252$ con $c=64$ y de $0{,}00130$ a $0{,}00195$ con $c=8$---, lo que indica que las conexiones no solo transportan detalle, sino que facilitan el ajuste. Desde el punto de vista del coste, eliminarlas todas solo ahorra un $12$\% del tiempo de inferencia con $c=64$ (de 120,2 a 105,8 ms).
+
+\begin{figure}[htb]
+\centering
+\begin{minipage}[c]{0.55\textwidth}
+\centering
+\includegraphics[width=\linewidth]{figures/ablation_overview.pdf}
+\end{minipage}\hfill
+\begin{minipage}[c]{0.42\textwidth}
+\caption{Visión global de la ablación para (a) $c=64$ y (b) $c=8$. A la izquierda, la matriz indica qué conexiones conserva cada configuración (círculo relleno: activa; vacío: eliminada); a la derecha, la diferencia emparejada de Boundary IoU (azul) y de Dice (granate) respecto a la red completa, con media $\pm$ desviación típica sobre las tres semillas. La única configuración que empeora claramente en ambas escalas es la que elimina todas las conexiones. Con $c=64$, las barras de error de las ablaciones parciales cruzan el cero, en parte por la semilla 1 de la referencia; con $c=8$, las pérdidas se concentran en las configuraciones que eliminan $S_4$ o conexiones contiguas.}
+\label{fig:overview}
+\end{minipage}
+\end{figure}
+
+\subsection{Ablación progresiva y efecto individual}
+
+Las curvas progresivas (Fig.~\ref{fig:progressive}) revelan que el papel de cada nivel depende de la escala. Con $c=64$, la eliminación \textit{bottom-up} conserva el contorno hasta el último paso (Boundary IoU de $0{,}634$, $0{,}711$ y $0{,}752$ tras eliminar una, dos y tres conexiones profundas), mientras que la \textit{top-down} cae a $0{,}414$ cuando solo queda $S_4$; ambas acaban en $0{,}229$. Con $c=8$ ocurre lo contrario: eliminar $S_1$ no cuesta nada ($0{,}555$ frente a $0{,}558$), pero eliminar $S_4$ resta ya $0{,}074$ y eliminar $S_4$ y $S_3$ deja el contorno en $0{,}406$. Las curvas de Dice son mucho más planas: entre $0{,}9380$ y $0{,}9891$ con $c=64$ y entre $0{,}9433$ y $0{,}9767$ con $c=8$.
+
+\begin{figure}[htb]
+\centering
+\begin{minipage}[c]{0.62\textwidth}
+\centering
+\includegraphics[width=\linewidth]{figures/ablation_progressive.pdf}
+\end{minipage}\hfill
+\begin{minipage}[c]{0.35\textwidth}
+\caption{Ablación progresiva: Boundary IoU (arriba) y Dice (abajo) frente al número de conexiones eliminadas, para \textit{top-down} (azul, de $S_1$ a $S_4$) y \textit{bottom-up} (granate, de $S_4$ a $S_1$). Con $c=64$ conservar $S_1$ mantiene el contorno hasta el último paso; con $c=8$ lo que se mantiene mejor es conservar las conexiones profundas.}
+\label{fig:progressive}
+\end{minipage}
+\end{figure}
+
+El análisis \textit{leave-one-out} (Fig.~\ref{fig:loo}) confirma que, con $c=64$, ninguna conexión es imprescindible por sí sola: todas las diferencias tienen signos mezclados entre semillas y desviaciones típicas mayores que su media. Con $c=8$, eliminar $S_4$ empeora el contorno en las tres semillas ($-0{,}074\pmsd0{,}066$), eliminar $S_1$ o $S_2$ no tiene efecto, y eliminar $S_3$ incluso lo mejora en las tres semillas ($+0{,}069\pmsd0{,}028$). El factorial completo con $c=8$ precisa este cuadro (Tabla~\ref{tab:factorial}): el efecto principal de $S_1$ sobre el Boundary IoU es nulo ($+0{,}0012$), frente a $+0{,}0505$–$+0{,}0749$ para $S_2$–$S_4$, y las interacciones entre niveles contiguos son claramente negativas (entre $-0{,}0480$ y $-0{,}0564$), mientras que entre niveles alejados son menores o positivas. Es decir, \textbf{las conexiones vecinas transportan información en parte redundante y se compensan entre sí}. Por eso eliminar $S_3$ sola no perjudica, pero eliminarla junto a $S_4$ (\texttt{1100}) produce la mayor caída de Dice con $c=8$ ($-0{,}0281\pmsd0{,}0161$, en las tres semillas). Los efectos sobre HD95 son poco fiables, con desviaciones típicas de hasta 50 píxeles; solo destaca el de $S_4$ ($-13{,}0$ píxeles), coherente con que el contexto profundo suprime detecciones espurias alejadas.
+
+\begin{figure}[htb]
+\centering
+\begin{minipage}[c]{0.64\textwidth}
+\centering
+\includegraphics[width=\linewidth]{figures/ablation_leave_one_out.pdf}
+\end{minipage}\hfill
+\begin{minipage}[c]{0.33\textwidth}
+\caption{Ablación individual (\textit{leave-one-out}): diferencia emparejada de Dice (izquierda) y de Boundary IoU (derecha) al eliminar una sola conexión. Con $c=64$ ninguna conexión resulta imprescindible por sí sola; con $c=8$ solo la eliminación de $S_4$ empeora el contorno de forma consistente.}
+\label{fig:loo}
+\end{minipage}
+\end{figure}
+
+\begin{table}[htb]
+\centering
+\caption{Efectos principales e interacciones del diseño factorial $2^4$ con $c=8$, calculados sobre las medias de las 16 configuraciones. En Dice y Boundary IoU un valor positivo indica que la conexión ayuda; en HD95, que perjudica. Una interacción negativa en Boundary IoU indica que las dos conexiones se compensan.}
+\label{tab:factorial}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{l r r r r r r r r r r}
+\toprule
+\hdr & \multicolumn{4}{c}{\textbf{Efectos principales}} & \multicolumn{6}{c}{\textbf{Interacciones}} \\
+\hdr \textbf{Métrica} & $\boldsymbol{S_1}$ & $\boldsymbol{S_2}$ & $\boldsymbol{S_3}$ & $\boldsymbol{S_4}$ & $\boldsymbol{S_1{\times}S_2}$ & $\boldsymbol{S_1{\times}S_3}$ & $\boldsymbol{S_1{\times}S_4}$ & $\boldsymbol{S_2{\times}S_3}$ & $\boldsymbol{S_2{\times}S_4}$ & $\boldsymbol{S_3{\times}S_4}$ \\
+\midrule
+Dice         & $-0{,}0044$ & $+0{,}0031$ & $+0{,}0060$ & $+0{,}0046$ & $-0{,}0058$ & $-0{,}0032$ & $+0{,}0058$ & $-0{,}0025$ & $+0{,}0069$ & $-0{,}0060$ \\
+Boundary IoU & $+0{,}0012$ & $+0{,}0749$ & $+0{,}0577$ & $+0{,}0505$ & $-0{,}0558$ & $-0{,}0198$ & $+0{,}0499$ & $-0{,}0564$ & $+0{,}0187$ & $-0{,}0480$ \\
+HD95 (px)    & $+7{,}79$   & $+13{,}44$  & $+11{,}23$  & $-12{,}97$  & $-5{,}18$   & $+16{,}11$  & $-6{,}89$   & $-10{,}44$  & $-6{,}68$   & $+9{,}39$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Desacople entre región y borde e inspección cualitativa}
+
+La Fig.~\ref{fig:dicevsboundary} muestra el desacople entre región y contorno. Entre todas las configuraciones de $c=64$, el Dice medio varía en $0{,}051$ (de $0{,}9380$ a $0{,}9891$), mientras que el Boundary IoU varía en $0{,}523$ (de $0{,}229$ a $0{,}752$), diez veces más. Al eliminar todas las conexiones, la caída de Boundary IoU es $9{,}4$ veces la de Dice con $c=64$ y $15{,}1$ veces con $c=8$; en la semilla 0 de $c=8$, la red sin \textit{skips} incluso mejora el Dice ($+0{,}0021$) mientras pierde $0{,}171$ de Boundary IoU. Las redes sin conexiones siguen localizando la mancha de cada moneda, pero no su contorno.
+
+\begin{figure}[htb]
+\centering
+\begin{minipage}[c]{0.52\textwidth}
+\centering
+\includegraphics[width=\linewidth]{figures/ablation_dice_vs_boundary.pdf}
+\end{minipage}\hfill
+\begin{minipage}[c]{0.45\textwidth}
+\caption{Dice frente a Boundary IoU de cada configuración (media sobre las semillas; $\pm$ desviación típica en gris). La forma indica la escala y el color, el número de conexiones activas. Los puntos se reparten mucho más en vertical que en horizontal: eliminar conexiones degrada el contorno mucho más que la región.}
+\label{fig:dicevsboundary}
+\end{minipage}
+\end{figure}
+
+La Fig.~\ref{fig:edges} examina la imagen de prueba con más discrepancias entre configuraciones ($c=64$, semilla 0). Incluso la red completa deja una banda de falsos negativos en el borde de la moneda que asoma bajo el billete, una zona ambigua en la propia etiqueta. Sin $S_1$, la banda se estrecha y el Boundary IoU de esa imagen sube de $0{,}518$ a $0{,}637$. Con solo $S_4$, aparecen un falso positivo en el borde superior y una cuña entre dos monedas que se tocan ($0{,}407$). Con solo $S_1$ se obtiene el contorno más nítido ($0{,}681$), pero surgen pequeños falsos positivos aislados sobre el mantel: este patrón, sistemático en las tres semillas, explica su HD95 de $129{,}4\pmsd10{,}8$ píxeles a pesar de tener el mejor Boundary IoU medio. Sin ninguna conexión, los contornos se redondean, las bandas de error se ensanchan y el Boundary IoU cae a $0{,}195$.
+
+\begin{figure}[htb]
+\centering
+\includegraphics[width=0.76\textwidth]{figures/ablation_edge_predictions.pdf}
+\captionsetup{width=0.88\textwidth}
+\caption{Mapas de error en la imagen de prueba con más discrepancias entre configuraciones ($c=64$, semilla 0), con dos recortes ampliados (A y B) en los contornos donde más difieren. Gris claro: acierto; bermellón: falso positivo; azul: falso negativo; negro: fondo correcto. Debajo de cada columna, el Boundary IoU de esa imagen. Sin conexiones los contornos se redondean; con solo $S_1$ son nítidos, pero aparecen detecciones espurias lejos de las monedas.}
+\label{fig:edges}
+\end{figure}
+
+\FloatBarrier
+\section{Discusión}
+
+\subsection{Topología frente a capacidad paramétrica}
+
+La comparación más reveladora enfrenta a la red pequeña con conexiones (\texttt{1111}, $c=8$: 487\,289 parámetros) y a la grande sin ellas (\texttt{0000}, $c=64$: 27\,910\,081 parámetros). Con 57,3 veces menos parámetros, la primera obtiene más Dice ($0{,}9715\pmsd0{,}0099$ frente a $0{,}9380\pmsd0{,}0126$) y un Boundary IoU 2,4 veces mayor ($0{,}558\pmsd0{,}031$ frente a $0{,}229\pmsd0{,}102$). El detalle espacial que descartan los cuatro \textit{max-pooling} no se recupera ensanchando la red: el cuello de botella de $c=64$ tiene 1024 canales a $32\times32$ y, aun así, su decodificador solo produce contornos redondeados. Para segmentar bien, la topología importa más que la capacidad.
+
+\subsection{Especialización funcional de los niveles $S_1$–$S_4$}
+
+Con $c=64$, la conexión superficial sola (\texttt{1000}) basta para obtener el mejor contorno de todas las configuraciones ($0{,}752\pmsd0{,}022$), pero, sin el contexto intermedio, la red responde a texturas del fondo y genera detecciones espurias lejanas; la conexión profunda sola (\texttt{0001}) da formas coherentes con bordes imprecisos ($0{,}414\pmsd0{,}062$), y combinar $S_1$ y $S_2$ (\texttt{1100}) ofrece el mejor equilibrio (Dice $0{,}9891\pmsd0{,}0016$, HD95 $8{,}4\pmsd7{,}8$ píxeles). Esto encaja con la interpretación clásica: las conexiones superficiales aportan nitidez y las profundas, coherencia estructural, además de facilitar el ajuste, como muestra el aumento de la pérdida final sin ellas. Con $c=8$, en cambio, $S_1$ solo transporta 8 canales de rasgos de bajo nivel y no aporta nada al contorno, mientras que $S_2$–$S_4$ sí lo hacen y se compensan entre vecinas. Nuestra hipótesis es que la utilidad de una conexión depende de la riqueza de la representación que transporta, y por tanto de la anchura de la red.
+
+\subsection{Amenazas a la validez y limitaciones}
+
+Con cuatro imágenes de prueba, una única región espuria mueve el Boundary IoU de una imagen en décimas y la HD95 en más de 100 píxeles. Con cuatro de entrenamiento y 200 pasos de gradiente, el resultado es muy sensible a la trayectoria: el mismo código y las mismas semillas, con cuDNN determinista, dieron en la T4 una semilla 1 distinta de la local para $c=64$, lo que debilita las conclusiones sobre las ablaciones parciales en esa escala. Tres semillas solo aproximan la varianza, y sin validación la elección de $c$ se basa en métricas de prueba. Además, la pérdida MSE sobre una salida sin activación no es la habitual en segmentación (BCE + Dice o pérdidas de contorno), el contraste entre moneda y fondo es alto en varias escenas y las zonas tapadas por el billete hacen ambigua la etiqueta.
+
+\FloatBarrier
+\section{Conclusiones y trabajo futuro}
+
+El proyecto deja cuatro lecciones. Primera, la U-Net original está muy sobredimensionada para este problema: con el $1{,}57$\% de sus parámetros ($c=8$) conserva un Dice de $0{,}97$, aunque por debajo de ese tamaño el entrenamiento se vuelve inestable. Segunda, las métricas de región ocultan la degradación del contorno: eliminar todas las conexiones cuesta como mucho $0{,}039$ de Dice, pero entre $0{,}244$ y $0{,}369$ de Boundary IoU, por lo que siempre conviene informar de una métrica de borde. Tercera, las conexiones son redundantes: con $c=64$ ninguna es imprescindible por sí sola, y con $c=8$ las vecinas se compensan, de modo que solo su eliminación conjunta es claramente perjudicial. Cuarta, la topología pesa más que la capacidad: una red de $c=8$ con conexiones supera a una de $c=64$ sin ellas con 57 veces menos parámetros.
+
+Como trabajo futuro proponemos: (1) entrenar con pérdidas sensibles al contorno, como BCE + Dice o la \textit{boundary loss} [7], y con salida sigmoide; (2) incorporar puertas de atención en las conexiones, como en Attention U-Net [8], para filtrar las respuestas espurias de bajo nivel observadas con solo $S_1$; (3) ampliar los datos para disponer de validación, más semillas y contrastes estadísticos, y repetir la referencia en cada plataforma; y (4) evaluar en conjuntos con bordes complejos o de bajo contraste, donde las diferencias entre configuraciones deberían ser mayores.
+
+\FloatBarrier
+\clearpage
+\begin{thebibliography}{9}
+\setlength{\itemsep}{0.5pt}
+\bibitem{long2015} J. Long, E. Shelhamer, and T. Darrell, ``Fully convolutional networks for semantic segmentation,'' in \textit{Proc. IEEE Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2015, pp. 3431--3440.
+\bibitem{ronneberger2015} O. Ronneberger, P. Fischer, and T. Brox, ``U-Net: Convolutional networks for biomedical image segmentation,'' in \textit{Proc. Med. Image Comput. Comput.-Assist. Interv. (MICCAI)}, LNCS, vol. 9351, 2015, pp. 234--241.
+\bibitem{cheng2021} B. Cheng, R. Girshick, P. Dollár, A. C. Berg, and A. Kirillov, ``Boundary IoU: Improving object-centric image segmentation evaluation,'' in \textit{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2021, pp. 15334--15342.
+\bibitem{huttenlocher1993} D. P. Huttenlocher, G. A. Klanderman, and W. J. Rucklidge, ``Comparing images using the Hausdorff distance,'' \textit{IEEE Trans. Pattern Anal. Mach. Intell.}, vol. 15, no. 9, pp. 850--863, 1993.
+\bibitem{kingma2015} D. P. Kingma and J. Ba, ``Adam: A method for stochastic optimization,'' in \textit{Proc. 3rd Int. Conf. Learn. Represent. (ICLR)}, 2015.
+\bibitem{paszke2019} A. Paszke \textit{et al.}, ``PyTorch: An imperative style, high-performance deep learning library,'' in \textit{Adv. Neural Inf. Process. Syst. (NeurIPS)}, vol. 32, 2019, pp. 8024--8035.
+\bibitem{kervadec2019} H. Kervadec, J. Bouchtiba, C. Desrosiers, E. Granger, J. Dolz, and I. Ben Ayed, ``Boundary loss for highly unbalanced segmentation,'' in \textit{Proc. Int. Conf. Med. Imaging Deep Learn. (MIDL)}, PMLR, vol. 102, 2019, pp. 285--296.
+\bibitem{oktay2018} O. Oktay \textit{et al.}, ``Attention U-Net: Learning where to look for the pancreas,'' in \textit{Proc. Med. Imaging Deep Learn. (MIDL)}, 2018, arXiv:1804.03999.
+\end{thebibliography}
+
+\appendix
+\FloatBarrier
+\section{Declaración sobre el uso de Inteligencia Artificial}
+
+En cumplimiento de la normativa de la asignatura sobre el uso de Inteligencia Artificial (IA), se detalla el empleo de asistentes basados en \textit{Large Language Models} (LLMs), concretamente Gemini y Claude Opus 5.5, durante este proyecto.
+
+\subsection*{Forma de utilización}
+La IA se ha empleado exclusivamente como apoyo en tres áreas:
+\begin{enumerate}
+\setlength{\itemsep}{1pt}
+\item \textbf{Diseño experimental y depuración de código en PyTorch:} ablación estructural, entrenamiento reanudable y ajuste de \path{in_channels} en el decodificador.
+\item \textbf{Generación de visualizaciones y métricas de contorno:} Boundary IoU con \textit{max-pooling} y HD95 con \path{scipy.ndimage}, contrastadas con implementaciones de referencia, y figuras vectoriales con Matplotlib.
+\item \textbf{Maquetación en LaTeX y revisión de estilo académico:} tablas con \texttt{booktabs} y revisión ortotipográfica.
+\end{enumerate}
+
+\subsection*{Ejemplos de consultas (\textit{prompts}) y respuestas}
+A modo ilustrativo, se muestran dos interacciones representativas:
+
+\subsubsection*{Ejemplo 1: Diseño de la ablación de conexiones \textit{skip} y métrica Boundary IoU}
+\begin{itemize}
+\setlength{\itemsep}{1pt}
+\item \textbf{Consulta:} \textit{«A partir del código y los resultados guardados, diseña la ablación de las conexiones skip: implementación, batería sin redundancias y coste.»}
+\item \textbf{Respuesta:} La IA comparó la eliminación estructural con la sustitución por ceros, propuso las baterías de 10 y 16 configuraciones, estimó su coste y sugirió Boundary IoU y HD95, que verificamos.
+\end{itemize}
+
+\subsubsection*{Ejemplo 2: Estandarización tipográfica de las gráficas y maquetación de tablas}
+\begin{itemize}
+\setlength{\itemsep}{1pt}
+\item \textbf{Consulta:} \textit{«Refactoriza la gráfica de pérdida para que tenga calidad de publicación: tipografía serif, paleta apta para daltonismo, leyenda bajo el eje y exportación en PDF y PNG a 300 DPI.»}
+\item \textbf{Respuesta:} Devolvió una configuración común de Matplotlib, una paleta comprobada por luminancia y simulación de daltonismo y una exportación dual que reutilizamos en todas las figuras.
+\end{itemize}
+
+\end{document}
